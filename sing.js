@@ -861,7 +861,7 @@ async function cmdChecklist(positional, flags) {
   if (flags.list) {
     const items = await list();
     for (const item of items) {
-      process.stdout.write(JSON.stringify({ id: item.id, title: item.title, checked: Boolean(item.checked) }) + "\n");
+      process.stdout.write(JSON.stringify({ id: item.id, title: item.title, checked: Boolean(item.done) }) + "\n");
     }
     return;
   }

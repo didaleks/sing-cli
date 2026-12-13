@@ -13,6 +13,14 @@ async function main() {
     let text = "";
     for await (const chunk of req) text += chunk;
     const data = text ? JSON.parse(text) : {};
+    if (req.method === "GET" && req.url.startsWith("/v2/checklist-item?")) {
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify({ checklistItems: [
+        { id: "CH-1", title: "First", done: true, parentOrder: 1 },
+        { id: "CH-2", title: "Second", done: false, parentOrder: 2 },
+      ] }));
+      return;
+    }
     requests.push({ method: req.method, data });
     res.setHeader("Content-Type", "application/json");
     if ("notify" in data || "id" in data) {
@@ -30,6 +38,9 @@ async function main() {
   const env = { ...process.env, SINGULARITY_BASE_URL: `http://127.0.0.1:${server.address().port}`, SINGULARITY_ACCESS_TOKEN: "test-token" };
   const cli = (...args) => run(process.execPath, [require.resolve("./sing.js"), ...args], { env });
   try {
+    const checklist = await cli("checklist", "T-test", "--list");
+    assert.deepEqual(checklist.stdout.trim().split("\n").map(line => JSON.parse(line).checked), [true, false]);
+
     const created = await cli("create", "--title", "Сделать сброс в Codex", "--date", "2026-11-06", "--time", "20:00", "--notify", "0");
     assert.match(created.stdout, /T-reminder/);
     assert.deepEqual(requests.map((r) => r.method), ["POST", "GET"]);
