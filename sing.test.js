@@ -76,13 +76,16 @@ eq(h.checklistTitlesFromText("Первый шаг\n\n  Отложить $3–4 �
   "checklistTitlesFromText: строки из файла без shell-интерполяции");
 
 // --- предикаты ---
-ok(h.isDone({ complete: 1 }) === true, "isDone complete:1");
-ok(h.isDone({ deleteDate: "2026-06-19T00:00:00.000Z" }) === true, "isDone deleteDate");
-ok(h.isDone({ state: 1 }) === false, "isDone обычная активная (state:1) → false");
-ok(h.isDone({}) === false, "isDone пустая → false");
-ok(h.isActive({ state: 1 }) === true, "isActive активная");
-ok(h.isActive({ complete: 1 }) === false, "isActive выполненная → false");
-ok(h.isArchived({ deleteDate: "x" }) === true, "isArchived deleteDate");
+ok(h.isDone({checked:1}), "выполнена пользователем");
+ok(!h.isDone({checked:2}), "отменена, не выполнена");
+ok(!h.isDone({deleteDate:"x"}), "корзина не означает выполнение");
+ok(h.isActive({checked:0,complete:1}), "частичный прогресс оставляет задачу активной");
+ok(h.isActive({state:1}), "обычная задача");
+for (const task of [{checked:1},{checked:2},{journalDate:"x"},{deleteDate:"x"},{removed:true}]) {
+  ok(!h.isActive(task), "исключить из активных " + JSON.stringify(task));
+}
+ok(h.isArchived({journalDate:"x"}), "архив");
+ok(!h.isArchived({deleteDate:"x"}), "не путать архив и корзину");
 ok(h.isArchived({ complete: 1 }) === false, "isArchived complete без deleteDate → false");
 
 // --- resolveProject ---
@@ -191,11 +194,7 @@ eq(h.unknownFlags("tasks", { bogus: true, x: 1 }).sort(), ["bogus", "x"], "unkno
 eq(h.unknownFlags("help", { whatever: true }), [], "unknownFlags: неизвестная команда здесь не валидируется → пусто");
 
 // --- patch-конструкторы ---
-const dp = h.DONE_PATCH();
-ok(dp.complete === 1 && dp.completeLast === undefined && typeof dp.deleteDate === "string",
-  "DONE_PATCH отправляет только разрешённые API поля");
-const ap = h.ARCHIVE_PATCH();
-ok(ap.deleteDate && ap.complete === undefined, "ARCHIVE_PATCH только deleteDate, без complete");
+
 eq(h.taskUpdateRequest({ id: "T-123", title: "Новый заголовок", start: null }),
   { id: "T-123", data: { title: "Новый заголовок", start: null } },
   "taskUpdateRequest: id остаётся в URL и не попадает в PATCH-тело");

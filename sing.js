@@ -268,7 +268,7 @@ function flagList(v) {
 // Команды только с позиционными аргументами — пустой список.
 const KNOWN_FLAGS = {
   tasks: ["project", "exclude-project", "focus", "tag", "query", "no-reference", "active", "candidate", "next-action", "deferred", "inbox", "done", "all", "format", "fields", "tag-ids", "out", "due"],
-  task: ["json"],
+  task: ["json", "fields"],
   projects: ["format", "out"],
   tags: [],
   metrics: ["json", "done", "all"],
@@ -299,22 +299,11 @@ function unknownFlags(cmd, flags) {
 
 // --------------------------- write helpers ---------------------------
 
-// Поля done/archive определены спайком по живому API (см. историю):
-// - `complete:1` сам по себе НЕ убирает задачу из listTasks (это и есть известный баг);
-// - `archived`/`removed` API молча игнорирует (не сохраняются);
-// - рабочий рычаг «убрать из активных» — `deleteDate` (задача уходит в корзину, прямой getTask
-//   отвечает 404, но она видна с includeRemoved:true). Снятие `start` — через `null`.
-const nowIso = () => new Date().toISOString();
-// done = закрыть + реально убрать из активных (как ручная отметка «выполнено»).
-const DONE_PATCH = () => ({ complete: 1, deleteDate: nowIso() });
-// archive = убрать без отметки «выполнено» (разбор stale-задач).
-const ARCHIVE_PATCH = () => ({ deleteDate: nowIso() });
-
-// Предикаты активности. Опираются на ВИДИМЫЕ в выдаче listTasks поля: complete (остаётся, баг) и
-// deleteDate (сервер сам прячет такие из дефолта, но фильтр ловит легаси). archived/removed — мусор.
-const isArchived = (t) => Boolean(t && t.deleteDate);
-const isDone = (t) => Boolean(t && (t.complete || t.deleteDate));
-const isActive = (t) => !isDone(t);
+// API v2: checked — отметка, complete — прогресс, journalDate — архив, deleteDate — корзина.
+const isRemoved = (t) => Boolean(t && (t.deleteDate || t.removed));
+const isArchived = (t) => Boolean(t && t.journalDate);
+const isDone = (t) => t?.checked === 1;
+const isActive = (t) => Boolean(t) && !isRemoved(t) && !isArchived(t) && !isDone(t) && t.checked !== 2;
 // Истинный инбокс: задача поймана «без проекта и без даты» (дефолт захвата). Назначили проект ИЛИ
 // коробочку-дату (start/deferred) → разобрана, из инбокса ушла. Это канонная выборка «Входящих».
 const isInboxTask = (t) => Boolean(t) && !t.projectId && !t.start && !t.deferred;
@@ -513,8 +502,7 @@ async function runBatch(ids, fn) {
 async function cmdTasks(flags) {
   if (flags.query === true) fail('нужен текст: --query "фрагмент заголовка"');
   const c = client();
-  // done/archive выставляют deleteDate — такие задачи сервер прячет из дефолтного listTasks.
-  // Чтобы --done/--all реально их показали, просим у API removed/archived.
+  // --all и --done включают также архив и корзину.
   // NB: НЕ фильтруем по projectId на стороне API — серверный фильтр не видит задачи-сироты
   // (group=null при живом projectId). Фильтрация по проекту — клиентская, по полю projectId.
   const listParams = {};
@@ -534,7 +522,7 @@ async function cmdTasks(flags) {
   const projectIdToName = new Map(projects.map((p) => [p.id, name(p)]));
 
   let rows = tasks;
-  // По умолчанию скрываем выполненные/архивные (фикс бага: complete:1 остаётся в listTasks API).
+  // Учитываем отметки клиента и для ещё не архивированных задач.
   if (!(flags.done || flags.all)) rows = rows.filter(isActive);
   // --project: клиентская фильтрация по projectId + всё дерево подпроектов (серверный фильтр
   // не видит сирот group=null — поэтому здесь, не в listParams).
@@ -589,13 +577,22 @@ async function cmdTasks(flags) {
 
 async function cmdTask(positional, flags) {
   const id = positional[0];
-  if (!id) fail("usage: sing task <id> [--json]");
+  if (!id) fail("usage: sing task <id> [--fields id,title,tags,start,deadline | --json]");
+  if (flags.json && flags.fields != null) fail("--json и --fields нельзя использовать вместе");
+  const fields = flags.fields == null
+    ? [...TASK_DEFAULT_FIELDS, "checked", "journalDate", "deleteDate", "note"]
+    : flagList(flags.fields);
+  if (!fields.length) fail("нужен список полей --fields");
   const c = client();
   const t = await c.getTask(id);
   if (flags.json) { process.stdout.write(JSON.stringify(t, null, 2) + "\n"); return; }
-  const [tm, projects] = await Promise.all([tagMaps(c), getProjects(c)]);
-  const projectIdToName = new Map(projects.map((p) => [p.id, name(p)]));
-  process.stdout.write(JSON.stringify(projectTask(t, [...TASK_DEFAULT_FIELDS, "note"], tm.idToName, projectIdToName), null, 2) + "\n");
+  const [tm, projects] = await Promise.all([
+    fields.includes("tags") ? tagMaps(c) : null,
+    fields.includes("project") ? getProjects(c) : [],
+  ]);
+  const names = new Map(projects.map((p) => [p.id, name(p)]));
+  const projected = projectTask(t, fields, tm?.idToName, names);
+  process.stdout.write(JSON.stringify(projected, null, flags.fields ? 0 : 2) + "\n");
 }
 
 async function cmdProjects(flags) {
@@ -726,18 +723,30 @@ async function cmdCreate(flags) {
 }
 
 // done = закрыть + убрать из активных (батч; id из аргументов или stdin). Идемпотентно.
-async function cmdDone(positional) {
+// Штатные действия API. Не подменять ошибку или неподтверждённую запись удалением.
+async function setTaskStatus(positional, action) {
   const c = client();
-  const ids = resolveIds(positional);
-  await runBatch(ids, async (id) => {
+  const done = action === "complete";
+  const label = done ? "done" : "archive";
+  const reached = done ? isDone : isArchived;
+  await runBatch(resolveIds(positional), async (id) => {
     const before = await getTaskIncludingRemoved(c, id);
-    if (isDone(before)) { process.stdout.write(`done ${id} "${name(before) || ""}" — уже done\n`); return; }
-    await updateTask(c, { id, ...DONE_PATCH() });
+    if (isRemoved(before)) throw new Error("задача в корзине");
+    if (reached(before)) {
+      process.stdout.write(`${label} ${id} — уже ${done ? "выполнена" : "в архиве"}\n`);
+      return;
+    }
+    if (done && !isActive(before)) throw new Error("задача отменена или в архиве");
+    await c.client.post(`/v2/task/${encodeURIComponent(id)}/${action}`, {}, c.createRequestConfig());
     const after = await getTaskIncludingRemoved(c, id);
-    const mark = isDone(after) ? "" : " ⚠ не подтверждено";
-    process.stdout.write(`done ${id} "${name(after) || name(before) || ""}" → complete=${after.complete || 0} deleteDate=${after.deleteDate ? "set" : "—"}${mark}\n`);
+    if (isRemoved(after) || !reached(after) || (!done && after.checked !== before.checked)) {
+      throw new Error("API не подтвердил изменение статуса");
+    }
+    process.stdout.write(`${label} ${id} → checked=${after.checked} journalDate=${after.journalDate || "—"}\n`);
   });
 }
+const cmdDone = (ids) => setTaskStatus(ids, "complete");
+const cmdArchive = (ids) => setTaskStatus(ids, "archive");
 
 // rename — переписать заголовок (монки-формат). Заголовок = весь хвост positional (кавычки в shell необязательны).
 async function cmdRename(positional) {
@@ -831,20 +840,6 @@ async function cmdBucket(positional, flags) {
     const after = await c.getTask(id);
     const fmt = (t) => `start=${t.start || "—"} deferred=${Boolean(t.deferred)}`;
     process.stdout.write(`bucket ${id} (${mode}): ${fmt(before)} → ${fmt(after)}\n`);
-  });
-}
-
-// archive — убрать из активных без отметки «выполнено» (разбор stale-задач, батч). Идемпотентно.
-async function cmdArchive(positional) {
-  const c = client();
-  const ids = resolveIds(positional);
-  await runBatch(ids, async (id) => {
-    const before = await getTaskIncludingRemoved(c, id);
-    if (isArchived(before)) { process.stdout.write(`archive ${id} "${name(before) || ""}" — уже archived\n`); return; }
-    await updateTask(c, { id, ...ARCHIVE_PATCH() });
-    const after = await getTaskIncludingRemoved(c, id);
-    const mark = after.deleteDate ? "set" : "⚠ не подтверждено";
-    process.stdout.write(`archive ${id} "${name(after) || ""}" → deleteDate=${mark}\n`);
   });
 }
 
@@ -1010,7 +1005,7 @@ function usage() {
              # --due = срочность по локальному дню GMT+3: today (start/deadline в окне сегодня),
              #         overdue (start/deadline в прошлом). Можно вместе: --due today,overdue (фокус §8)
              # поле project в выводе = ИМЯ проекта (не ID); для ID — --fields projectId
-  sing task <id> [--json]
+  sing task <id> [--fields id,title,tags,start,deadline | --json]
   sing projects [--format ...] [--out FILE]
   sing tags
   sing metrics [--json] [--done|--all]   # total/reference/deferred/active + review/research queues
@@ -1020,12 +1015,12 @@ function usage() {
   sing note <id> (--html '...' | --file PATH)   # DECISION-BRIEF в заметку
   sing create --title '...' [--project ID] [--tags A,B] [--note '...']
               [--date YYYY-MM-DD [--time HH:MM [--notify 0|60,15,0]]]
-  sing done <id...>                             # закрыть + убрать из активных (complete+deleteDate); идемпотентно
+  sing done <id...>                             # выполнить (checked=1), не отправляя в корзину
   sing rename <id> "новое название"             # переписать заголовок (монки-формат)
   sing move <id...> --project ID|имя [--section NAME]  # сменить проект (+ привязать к секции; дефолт — не осиротить)
   sing heal-groups [--project ID|имя] [--dry]   # привязать сирот (group=null/битая) к дефолтной секции проекта
   sing bucket <id...> --today|--tomorrow|--week|--none  # коробочка дат в GMT+3
-  sing archive <id...>                          # убрать из активных без «выполнено» (разбор stale)
+  sing archive <id...>                          # в архив без изменения отметки выполнения
   sing checklist <id> --add "шаг"|--list|--delete ITEM_ID|--replace-file FILE
   sing deadline <id> --date YYYY-MM-DD          # дедлайн (GMT+3)
   sing start <id...> --date YYYY-MM-DD [--time HH:MM] [--notify 0|60,15,0]
@@ -1095,7 +1090,7 @@ if (require.main === module) {
   });
 } else {
   module.exports = {
-    nowIso, DONE_PATCH, ARCHIVE_PATCH, isArchived, isDone, isActive,
+    isRemoved, isArchived, isDone, isActive,
     dateToGMT3Iso, todayGMT3Iso, tomorrowGMT3Iso, dueClasses, todayWindowGMT3, resolveProject, resolveProjectSafe,
     parseArgs, flagList, KNOWN_FLAGS, unknownFlags, referenceProjectIds, referenceConfig,
     defaultGroupId, groupsByProject, needsGroupHeal, isInboxTask,

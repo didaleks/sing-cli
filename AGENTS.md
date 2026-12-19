@@ -52,7 +52,7 @@ node ./sing.js <cmd>              # напрямую
 | Команда | Назначение |
 |---|---|
 | `sing tasks [--project ID\|имя] [--exclude-project ID\|имя] [--focus] [--tag NAME] [--query TEXT] [--no-reference] [--active] [--candidate] [--deferred true\|false] [--inbox] [--due today\|overdue] [--done\|--all] [--format jsonl\|tsv\|count\|json] [--fields a,b,c] [--tag-ids] [--out FILE]` | Список задач, компактная проекция; `--query` ищет фрагмент заголовка без учёта регистра |
-| `sing task <id> [--json]` | Одна задача (полный объект — `--json`) |
+| `sing task <id> [--fields id,title,tags,start,deadline] [--json]` | Одна задача. Для точечной проверки укажи поля. Полный объект — `--json` отдельно. |
 | `sing projects [--format ...] [--out FILE]` | Проекты (порядок/иерархия) |
 | `sing tags` | Теги |
 | `sing metrics [--json] [--done\|--all]` | Метрики нагрузки + очереди review/research |
@@ -92,12 +92,12 @@ node ./sing.js <cmd>              # напрямую
 | `sing tag-swap <id> --add NAME --remove NAME [--force]` | Атомарный свап тегов + верификация. **Guard §12:** `--add review` при пустом `note` блокируется (бриф не потеряется) — сначала `sing note`, либо `--force` |
 | `sing note <id> (--html '…' \| --file PATH)` | Записать заметку / DECISION-BRIEF |
 | `sing create --title '…' [--project ID] [--tags A,B] [--note '…'] [--date YYYY-MM-DD] [--time HH:MM] [--notify 0]` | Создать задачу |
-| `sing done <id…>` | Закрыть + убрать из активных (`complete`+`deleteDate`); батч; идемпотентно |
+| `sing done <id…>` | Отметить выполненной и проверить `checked=1`. Повтор безопасен. |
 | `sing rename <id> "новое название"` | Переписать заголовок |
 | `sing move <id…> --project ID\|имя [--section NAME]` | Сменить проект (+ привязка к секции); батч |
 | `sing heal-groups [--project ID\|имя] [--dry]` | Привязать задачи-сироты (`group=null`/битая ссылка) к дефолтной секции проекта |
 | `sing bucket <id…> --today\|--tomorrow\|--week\|--none` | Коробочка дат (см. ниже); батч |
-| `sing archive <id…>` | Убрать из активных без «выполнено» (stale); только `deleteDate`; батч |
+| `sing archive <id…>` | Архивировать с сохранением отметки выполнения (`journalDate`) |
 | `sing checklist <id> --add "шаг"` | Добавить пункт чек-листа |
 | `sing checklist <id> --list` | Компактно вывести пункты чек-листа и их ID |
 | `sing checklist <id> --delete ITEM_ID` | Удалить пункт с проверкой, что он принадлежит задаче |
@@ -128,11 +128,10 @@ sing start T-… --date 2026-11-06 --time 20:00 --notify 60,15,0
 
 - **Часовой пояс — GMT+3.** День `D` хранится как `(D-1)T21:00:00.000Z` (полночь GMT+3 в UTC).
   Напр. дедлайн `2026-06-30` → `2026-06-29T21:00:00.000Z`.
-- **Механика «выполнено = архив»:** `done` шлёт `{complete:1, deleteDate}` — задача уходит из
-  активных списков (как ручная отметка «выполнено»). После `deleteDate` прямой `getTask` отвечает
-  404, поэтому CLI проверяет результат через `listTasks({includeRemoved:true})`.
-  `archive` шлёт только `deleteDate` (без `complete`). Поля `archived`/`removed` API **молча
-  игнорирует** — не использовать. Снятие `start` — значением `null`.
+- **Завершение и архив.** По [контракту API v2](https://api.singularity-app.com/v2/api-json)
+  `done` вызывает POST на `/v2/task/{id}/complete`, `archive` — на `/v2/task/{id}/archive`.
+  Проверять перечиткой `checked=1` или `journalDate` соответственно. `deleteDate` отправляет
+  в корзину, поэтому для этих операций его не задавать. Снятие начала — `start: null`.
 - **Напоминания:** точное время задаётся `start` + `useTime:true`, уведомления — массивом
   `notifies` (минуты по убыванию, `[0]` — в момент начала). Поле `notify` API отклоняет
   и при создании, и при PATCH; не передавать его. `alarmNotify` — отдельный режим звукового
@@ -140,9 +139,8 @@ sing start T-… --date 2026-11-06 --time 20:00 --notify 60,15,0
 - **Обновление задачи и пункта чек-листа:** `id` передаётся только в URL
   `/v2/task/:id` или `/v2/checklist-item/:id`; текущий API отклоняет `id` в JSON-теле PATCH
   с HTTP 400. Для задачи API также отклоняет `completeLast`.
-- **Скрытие выполненных:** `complete:1` сам по себе НЕ убирает задачу из дефолтного `listTasks` API
-  (известный баг) — CLI фильтрует на своей стороне; `--done`/`--all` поднимают
-  `includeRemoved`/`includeArchived`, чтобы показать архив.
+- **Активные задачи.** Исключать выполненные (`checked=1`), отменённые (`checked=2`),
+  архив и корзину. Поле `complete` отражает прогресс. Для истории — `--done` или `--all`.
 - **Коробочки дат:** `--today` → `{start: сегодня GMT+3, deferred:false}`; `--tomorrow` →
   `{start: завтра GMT+3, deferred:false}`; `--week` → `{start:null, deferred:true}`; `--none` →
   `{start:null, deferred:false}`.

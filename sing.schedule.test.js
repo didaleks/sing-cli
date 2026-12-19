@@ -7,7 +7,7 @@ const { promisify } = require("node:util");
 const run = promisify(execFile);
 
 async function main() {
-  let task, ignoreNotifies = false;
+  let task, ignoreNotifies = false, ignoreStatus = false;
   const requests = [];
   const server = http.createServer(async (req, res) => {
     let text = "";
@@ -25,6 +25,12 @@ async function main() {
     res.setHeader("Content-Type", "application/json");
     if ("notify" in data || "id" in data) {
       res.writeHead(400).end(JSON.stringify({ message: "property should not exist" }));
+      return;
+    }
+    if (req.method === "POST" && req.url.startsWith("/v2/task/T-reminder/")) {
+      if (!ignoreStatus && req.url === "/v2/task/T-reminder/complete") task.checked = 1;
+      if (!ignoreStatus && req.url === "/v2/task/T-reminder/archive") task.journalDate = new Date().toISOString();
+      res.end(JSON.stringify(task));
       return;
     }
     if (req.method === "POST") task = { id: "T-reminder", deadline: "2026-12-01T21:00:00.000Z", ...data };
@@ -62,7 +68,32 @@ async function main() {
     ignoreNotifies = true;
     await assert.rejects(cli("start", "T-reminder", "--date", "2026-11-06", "--time", "20:00", "--notify", "15"),
       (e) => e.code === 1 && e.stderr.includes("API не сохранил notifies"));
-    console.log("Reminder CLI integration checks passed");
+    const compact = await cli("task", "T-reminder", "--fields", "id,title");
+    assert.deepEqual(JSON.parse(compact.stdout), {id: task.id, title: task.title});
+    assert.equal(compact.stdout.trim().split("\n").length, 1);
+    await assert.rejects(cli("task", "T-reminder", "--fields"), {code: 1});
+    await assert.rejects(cli("task", "T-reminder", "--fields", "note", "--json"), {code: 1});
+    for (const action of ["done","archive"]) {
+      task = {id:"T-reminder", checked:0, complete:1, note:"keep"};
+      ignoreStatus = true;
+      await assert.rejects(cli(action, task.id), e => e.code === 1 && e.stderr.includes("не подтвердил"));
+      ignoreStatus = false;
+      const start = requests.length;
+      await cli(action, task.id);
+      await cli(action, task.id);
+      assert.deepEqual(requests.slice(start).map(r => r.method), ["GET","POST","GET","GET"]);
+      assert.equal(task.checked, action === "done" ? 1 : 0);
+      assert.equal(!!task.journalDate, action === "archive");
+      assert.equal(task.deleteDate, undefined);
+      assert.equal(task.note, "keep");
+    }
+    for (const status of [{deleteDate:"x"},{checked:2},{journalDate:"x"}]) {
+      task = {id:"T-reminder", checked:0, ...status};
+      const start = requests.length;
+      await assert.rejects(cli("done", task.id), {code:1});
+      assert.deepEqual(requests.slice(start).map(r => r.method), ["GET"]);
+    }
+    console.log("Reminder and status CLI integration checks passed");
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }

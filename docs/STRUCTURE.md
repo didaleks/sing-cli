@@ -67,11 +67,11 @@
 | `tag-swap` | `cmdTagSwap` | `listTags`, `getTask`, `updateTask`, `getTask` (верификация) |
 | `note` | `cmdNote` | `updateTask` |
 | `create` | `cmdCreate` | `listTags` (если `--tags`), `createTask`, `getTask` (проверка расписания) |
-| `done` | `cmdDone` | `getTask`, локальный PATCH без `id` в теле, `listTasks(includeRemoved)` (верификация); батч |
+| `done` | `cmdDone` | `getTask`, POST `/v2/task/{id}/complete`, перечитка |
 | `rename` | `cmdRename` | `getTask`, `updateTask`, `getTask` |
 | `move` | `cmdMove` | `listProjects`, `getTask`, `updateTask`, `getTask`; батч |
 | `bucket` | `cmdBucket` | `getTask`, `updateTask`, `getTask`; батч |
-| `archive` | `cmdArchive` | `getTask`, локальный PATCH без `id` в теле, `listTasks(includeRemoved)`; батч |
+| `archive` | `cmdArchive` | `getTask`, POST `/v2/task/{id}/archive`, перечитка |
 | `checklist` | `cmdChecklist` | `createChecklistItem`, `listChecklistItems` |
 | `deadline` | `cmdDeadline` | `getTask`, `updateTask`, `getTask` |
 | `start` | `cmdStart` | `getTask`, `updateTask`, `getTask` (проверка даты, времени и уведомлений) |
@@ -88,8 +88,8 @@
 | Хелпер | Назначение |
 |---|---|
 | `dateToGMT3Iso`, `todayGMT3Iso` | День `D` → `(D-1)T21:00:00.000Z` (полночь GMT+3). |
-| `isDone`, `isActive`, `isArchived` | Предикаты по `complete` / `deleteDate`. |
-| `DONE_PATCH`, `ARCHIVE_PATCH`, `nowIso` | Patch-конструкторы записи. |
+| `isDone`, `isActive`, `isArchived`, `isRemoved` | Отметка `checked`, архив `journalDate`, корзина `deleteDate` или `removed`. |
+| `setTaskStatus` | Завершение и архивирование с повторным чтением. |
 | `resolveProject`, `resolveProjectSafe` | `P-…` как есть; иначе имя→id; не найдено → `null`/`fail`. |
 | `referenceConfig`, `referenceProjectIds` | Reference-проекты из env (см. ниже); множество reference-id. |
 | `parseArgs`, `flagList` | Парсинг argv и списков через запятую. |
